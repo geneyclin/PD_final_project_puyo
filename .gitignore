@@ -1,0 +1,12 @@
+# Compiled binaries and object files
+*.exe
+*.o
+*.out
+puyo
+server
+
+# Local runtime account and match record files
+accounts.txt
+records.txt
+world_accounts.txt
+world_records.txt
