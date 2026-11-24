@@ -5,24 +5,11 @@
 #include <sstream>
 #include <ctime>
 
-static std::string readHiddenPass() {
-    std::string pass = "";
-    while (true) {
-        int ch = platformWaitKey();
-        if (ch == KEY_ENTER) {
-            std::cout << "\n";
-            break;
-        } else if (ch == KEY_BACKSPACE) {
-            if (!pass.empty()) {
-                pass.erase(pass.length() - 1);
-                std::cout << "\b \b" << std::flush;
-            }
-        } else if (ch >= 33 && ch <= 126) {
-            pass += static_cast<char>(ch);
-            std::cout << "*" << std::flush;
-        }
-    }
-    return pass;
+// 在 ASCII 畫面上顯示提示並等待玩家按鍵，返回 FTXUI 選單
+static void waitToReturn() {
+    std::cout << "\n請按任意鍵返回選單..." << std::flush;
+    platformFlushInput();
+    platformWaitKey();
 }
 
 static void sendP2pPacket(SocketHandle udpSock, int roomId, int myRole,
@@ -66,8 +53,10 @@ bool OnlineClient::sendTcpRequest(const std::string& req, std::vector<std::strin
     }
 
     std::string line;
+    bool gotEnd = false;
     while (netTcpRecvLine(sock, line)) {
         if (line == "END") {
+            gotEnd = true;  // 多行回應結束（例如沒有任何房間時只會收到 END）
             break;
         }
         respLines.push_back(line);
@@ -78,154 +67,179 @@ bool OnlineClient::sendTcpRequest(const std::string& req, std::vector<std::strin
     }
 
     netClose(sock);
-    return !respLines.empty();
+    return gotEnd || !respLines.empty();
 }
 
-void OnlineClient::configureServer() {
-    platformClearScreen();
-    std::cout << "====================================================\n";
-    std::cout << "                 設定世界伺服器位址\n";
-    std::cout << "====================================================\n";
-    std::cout << "目前 Server IP  : " << serverIp << "\n";
-    std::cout << "目前 Server Port: " << serverPort << "\n\n";
-
-    std::cout << "請輸入 Server IP（直接按 Enter 維持 " << serverIp << "）: ";
-    std::string ipIn;
-    std::getline(std::cin, ipIn);
-    if (!ipIn.empty() && ipIn.find(' ') == std::string::npos) {
-        serverIp = ipIn;
+// =========================================================
+// 伺服器設定、帳號與大廳查詢（供 FTXUI 選單呼叫，不直接輸出畫面）
+// =========================================================
+bool OnlineClient::setServer(const std::string& ip, const std::string& portText, std::string& message) {
+    if (ip.empty() || ip.find(' ') != std::string::npos) {
+        message = "伺服器 IP 不可為空或包含空白！";
+        return false;
     }
 
-    std::cout << "請輸入 Server Port（直接按 Enter 維持 " << serverPort << "）: ";
-    std::string portIn;
-    std::getline(std::cin, portIn);
-    if (!portIn.empty()) {
-        std::istringstream iss(portIn);
-        int p = 0;
-        if ((iss >> p) && p > 0 && p < 65536) {
-            serverPort = p;
-        }
+    std::istringstream iss(portText);
+    int p = 0;
+    char extra = 0;
+    if (!(iss >> p) || (iss >> extra) || p <= 0 || p >= 65536) {
+        message = "Port 必須是 1 ~ 65535 之間的整數！";
+        return false;
     }
 
-    std::cout << "\n已設定目標伺服器為 " << serverIp << ":" << serverPort << "\n";
-    std::cout << "請按任意鍵返回線上大廳...";
-    platformWaitKey();
-    platformClearScreen();
+    if (ip != serverIp || p != serverPort) {
+        // 換伺服器時，原本的世界帳號登入狀態不再有效
+        logout();
+    }
+    serverIp = ip;
+    serverPort = p;
+    message = "已設定伺服器為 " + serverIp + ":" + intToString(serverPort);
+    return true;
 }
 
-void OnlineClient::registerWorldAccount() {
-    platformClearScreen();
-    std::cout << "====================================================\n";
-    std::cout << "                  註冊世界伺服器帳號\n";
-    std::cout << "====================================================\n";
+std::string OnlineClient::getServerIp() const {
+    return serverIp;
+}
 
-    std::string user;
-    std::cout << "請輸入帳號名稱（3~12 英數字元，不含空白）: ";
-    std::getline(std::cin, user);
-    if (user.length() < 3 || user.length() > 12 || user.find(' ') != std::string::npos) {
-        std::cout << "\n\033[91m[錯誤] 帳號長度須為 3~12 字元且不可包含空白！\033[0m\n";
-        std::cout << "請按任意鍵返回...";
-        platformWaitKey();
-        platformClearScreen();
-        return;
+int OnlineClient::getServerPort() const {
+    return serverPort;
+}
+
+bool OnlineClient::testConnection(std::string& message) const {
+    std::vector<std::string> resp;
+    if (!sendTcpRequest("LIST_ROOMS", resp)) {
+        message = "無法連上伺服器 " + serverIp + ":" + intToString(serverPort) +
+                  "，請確認 server 已啟動且 IP / Port 正確。";
+        return false;
     }
+    message = "已成功連上世界伺服器 " + serverIp + ":" + intToString(serverPort) + "！";
+    return true;
+}
 
-    std::cout << "請輸入密碼（至少 4 字元）: ";
-    std::string pass = readHiddenPass();
-    if (pass.length() < 4) {
-        std::cout << "\n\033[91m[錯誤] 密碼長度至少需 4 個字元！\033[0m\n";
-        std::cout << "請按任意鍵返回...";
-        platformWaitKey();
-        platformClearScreen();
-        return;
+bool OnlineClient::registerAccount(const std::string& user, const std::string& pass,
+                                   const std::string& confirm, std::string& message) {
+    if (user.length() < 3 || user.length() > 12 || !isPlainToken(user)) {
+        message = "帳號須為 3~12 個英數字元，且不可包含空白或中文！";
+        return false;
+    }
+    if (pass.length() < 4 || !isPlainToken(pass)) {
+        message = "密碼至少需 4 個字元，且不可包含空白或中文！";
+        return false;
+    }
+    if (pass != confirm) {
+        message = "兩次輸入的密碼不一致！";
+        return false;
     }
 
     std::vector<std::string> resp;
     if (!sendTcpRequest("REGISTER " + user + " " + pass, resp)) {
-        std::cout << "\n\033[91m[連線失敗] 無法連上伺服器 " << serverIp << ":" << serverPort << "\033[0m\n";
-    } else if (resp[0] == "OK") {
-        loggedUser = user;
-        isLoggedIn = true;
-        userWins = 0;
-        userLosses = 0;
-        userBestChain = 0;
-        userHighScore = 0;
-        std::cout << "\n\033[92m[註冊成功] 已自動登入世界帳號：" << user << "！\033[0m\n";
-    } else {
-        std::cout << "\n\033[91m[伺服器拒絕] " << resp[0] << "\033[0m\n";
+        message = "無法連上伺服器 " + serverIp + ":" + intToString(serverPort) + "！";
+        return false;
+    }
+    if (resp[0] != "OK") {
+        message = "伺服器拒絕：" + (resp[0].substr(0, 4) == "ERR " ? resp[0].substr(4) : resp[0]);
+        return false;
     }
 
-    std::cout << "請按任意鍵返回線上大廳...";
-    platformWaitKey();
-    platformClearScreen();
+    loggedUser = user;
+    isLoggedIn = true;
+    userWins = 0;
+    userLosses = 0;
+    userBestChain = 0;
+    userHighScore = 0;
+    message = "註冊成功，已自動登入世界帳號「" + user + "」！";
+    return true;
 }
 
-void OnlineClient::loginWorldAccount() {
-    platformClearScreen();
-    std::cout << "====================================================\n";
-    std::cout << "                  登入世界伺服器帳號\n";
-    std::cout << "====================================================\n";
-
-    std::string user;
-    std::cout << "請輸入帳號名稱: ";
-    std::getline(std::cin, user);
-    std::cout << "請輸入密碼: ";
-    std::string pass = readHiddenPass();
+bool OnlineClient::login(const std::string& user, const std::string& pass, std::string& message) {
+    if (!isPlainToken(user) || !isPlainToken(pass)) {
+        message = "請輸入帳號與密碼（不可包含空白或中文）！";
+        return false;
+    }
 
     std::vector<std::string> resp;
     if (!sendTcpRequest("LOGIN " + user + " " + pass, resp)) {
-        std::cout << "\n\033[91m[連線失敗] 無法連上伺服器 " << serverIp << ":" << serverPort << "\033[0m\n";
-    } else if (resp[0].substr(0, 2) == "OK") {
-        std::istringstream iss(resp[0]);
-        std::string okTag;
-        iss >> okTag >> userWins >> userLosses >> userBestChain >> userHighScore;
-        loggedUser = user;
-        isLoggedIn = true;
-        std::cout << "\n\033[92m[登入成功] 歡迎 " << user << "！（世界戰績："
-                  << userWins << "勝 " << userLosses << "敗 / 最高連鎖 " << userBestChain << "）\033[0m\n";
-    } else {
-        std::cout << "\n\033[91m[登入失敗] " << resp[0] << "\033[0m\n";
+        message = "無法連上伺服器 " + serverIp + ":" + intToString(serverPort) + "！";
+        return false;
+    }
+    if (resp[0].substr(0, 2) != "OK") {
+        message = "登入失敗：" + (resp[0].substr(0, 4) == "ERR " ? resp[0].substr(4) : resp[0]);
+        return false;
     }
 
-    std::cout << "請按任意鍵返回線上大廳...";
-    platformWaitKey();
-    platformClearScreen();
+    std::istringstream iss(resp[0]);
+    std::string okTag;
+    iss >> okTag >> userWins >> userLosses >> userBestChain >> userHighScore;
+    loggedUser = user;
+    isLoggedIn = true;
+    message = "登入成功，歡迎 " + user + "！";
+    return true;
 }
 
-void OnlineClient::showWorldLeaderboard() const {
-    platformClearScreen();
-    std::cout << "========================================================================\n";
-    std::cout << "                      世界玩家排行榜與全球近期戰績\n";
-    std::cout << "========================================================================\n";
+void OnlineClient::logout() {
+    loggedUser = "";
+    isLoggedIn = false;
+    userWins = 0;
+    userLosses = 0;
+    userBestChain = 0;
+    userHighScore = 0;
+}
 
+bool OnlineClient::loggedIn() const { return isLoggedIn; }
+std::string OnlineClient::getUsername() const { return loggedUser; }
+int OnlineClient::getWins() const { return userWins; }
+int OnlineClient::getLosses() const { return userLosses; }
+int OnlineClient::getBestChain() const { return userBestChain; }
+int OnlineClient::getHighScore() const { return userHighScore; }
+
+bool OnlineClient::fetchRooms(std::vector<RoomInfo>& rooms, std::string& message) const {
+    rooms.clear();
     std::vector<std::string> resp;
-    if (!sendTcpRequest("LEADERBOARD", resp)) {
-        std::cout << "  \033[91m[連線失敗] 無法連線至世界伺服器 " << serverIp << ":" << serverPort << "\033[0m\n";
-    } else {
-        bool printedRank = false;
-        bool printedMatchHeader = false;
-        for (int i = 0; i < static_cast<int>(resp.size()); i++) {
-            if (resp[i].substr(0, 5) == "RANK ") {
-                std::cout << "  " << resp[i].substr(5) << "\n";
-                printedRank = true;
-            } else if (resp[i].substr(0, 6) == "MATCH ") {
-                if (!printedMatchHeader) {
-                    std::cout << "\n------------------------------------------------------------------------\n";
-                    std::cout << "  【全球近期完賽紀錄】\n";
-                    printedMatchHeader = true;
-                }
-                std::cout << "  - " << resp[i].substr(6) << "\n";
+    if (!sendTcpRequest("LIST_ROOMS", resp)) {
+        message = "無法向伺服器查詢房間列表！";
+        return false;
+    }
+
+    for (int i = 0; i < static_cast<int>(resp.size()); i++) {
+        if (resp[i].substr(0, 5) == "ROOM ") {
+            std::istringstream iss(resp[i].substr(5));
+            RoomInfo info;
+            info.roomId = 0;
+            info.targetWins = 2;
+            if (iss >> info.roomId >> info.hostName >> info.targetWins) {
+                rooms.push_back(info);
             }
-        }
-        if (!printedRank) {
-            std::cout << "  目前世界伺服器尚無玩家排行資料。\n";
         }
     }
 
-    std::cout << "========================================================================\n";
-    std::cout << "請按任意鍵返回線上大廳...";
-    platformWaitKey();
-    platformClearScreen();
+    if (rooms.empty()) {
+        message = "目前沒有等待中的房間，可以自己建立一個！";
+    } else {
+        message = "找到 " + intToString(static_cast<int>(rooms.size())) + " 個等待中的房間。";
+    }
+    return true;
+}
+
+bool OnlineClient::fetchLeaderboard(std::vector<std::string>& ranks,
+                                    std::vector<std::string>& matches,
+                                    std::string& message) const {
+    ranks.clear();
+    matches.clear();
+    std::vector<std::string> resp;
+    if (!sendTcpRequest("LEADERBOARD", resp)) {
+        message = "無法連線至世界伺服器 " + serverIp + ":" + intToString(serverPort) + "！";
+        return false;
+    }
+
+    for (int i = 0; i < static_cast<int>(resp.size()); i++) {
+        if (resp[i].substr(0, 5) == "RANK ") {
+            ranks.push_back(resp[i].substr(5));
+        } else if (resp[i].substr(0, 6) == "MATCH ") {
+            matches.push_back(resp[i].substr(6));
+        }
+    }
+    message = ranks.empty() ? "世界伺服器目前尚無玩家排行資料。" : "已更新世界排行榜。";
+    return true;
 }
 
 bool OnlineClient::performUdpHolePunch(SocketHandle udpSock, int roomId, int myRole,
@@ -306,29 +320,18 @@ bool OnlineClient::performUdpHolePunch(SocketHandle udpSock, int roomId, int myR
     return true;
 }
 
-void OnlineClient::createAndHostRoom() {
+void OnlineClient::hostRoom(int targetWins) {
     platformClearScreen();
     std::cout << "====================================================\n";
     std::cout << "             建立線上對戰房間 (Host)\n";
     std::cout << "====================================================\n";
-    std::cout << "請輸入搶勝局數 (1 ~ 5，直接按 Enter 預設搶 2 勝): ";
-    std::string wStr;
-    std::getline(std::cin, wStr);
-    int targetWins = 2;
-    if (!wStr.empty()) {
-        std::istringstream iss(wStr);
-        int val = 0;
-        if ((iss >> val) && val >= 1 && val <= 5) {
-            targetWins = val;
-        }
-    }
+    targetWins = clampValue(targetWins, 1, 5);
 
     std::vector<std::string> resp;
     if (!sendTcpRequest("CREATE_ROOM " + loggedUser + " " + intToString(targetWins), resp) ||
         resp[0].substr(0, 2) != "OK") {
         std::cout << "\n\033[91m[錯誤] 無法在世界伺服器建立房間！\033[0m\n";
-        platformWaitKey();
-        platformClearScreen();
+        waitToReturn();
         return;
     }
 
@@ -409,58 +412,11 @@ void OnlineClient::createAndHostRoom() {
     platformClearScreen();
 }
 
-void OnlineClient::browseAndJoinRoom() {
+void OnlineClient::joinRoom(int roomId) {
     platformClearScreen();
     std::cout << "====================================================\n";
-    std::cout << "             等待中的線上對戰房間列表\n";
+    std::cout << "             加入線上對戰房間 #" << roomId << " (Join)\n";
     std::cout << "====================================================\n";
-
-    std::vector<std::string> resp;
-    if (!sendTcpRequest("LIST_ROOMS", resp)) {
-        std::cout << "  \033[91m[連線失敗] 無法向伺服器查詢房間列表！\033[0m\n";
-        platformWaitKey();
-        platformClearScreen();
-        return;
-    }
-
-    int roomCount = 0;
-    for (int i = 0; i < static_cast<int>(resp.size()); i++) {
-        if (resp[i].substr(0, 5) == "ROOM ") {
-            std::istringstream iss(resp[i].substr(5));
-            int rId = 0, tWins = 2;
-            std::string host;
-            iss >> rId >> host >> tWins;
-            std::cout << "  房號 #" << rId << "  |  房主: " << padRight(host, 14)
-                      << " |  賽制: 搶 " << tWins << " 勝\n";
-            roomCount++;
-        }
-    }
-
-    if (roomCount == 0) {
-        std::cout << "  目前沒有等待中的房間，請先由一位玩家選擇「建立對戰房間」！\n";
-        std::cout << "\n請按任意鍵返回線上大廳...";
-        platformWaitKey();
-        platformClearScreen();
-        return;
-    }
-
-    std::cout << "----------------------------------------------------\n";
-    std::cout << "請輸入要加入的房號數字（直接按 Enter 取消）: ";
-    std::string rStr;
-    std::getline(std::cin, rStr);
-    if (rStr.empty()) {
-        platformClearScreen();
-        return;
-    }
-
-    int roomId = 0;
-    {
-        std::istringstream iss(rStr);
-        if (!(iss >> roomId) || roomId <= 0) {
-            platformClearScreen();
-            return;
-        }
-    }
 
     SocketHandle udpSock = netCreateUdp();
     netBind(udpSock, 0);
@@ -490,8 +446,7 @@ void OnlineClient::browseAndJoinRoom() {
             if (pkt == "ERR_NO_ROOM" || pkt == "ERR_FULL") {
                 std::cout << "\033[91m[加入失敗] 房間不存在或已滿員 (" << pkt << ")！\033[0m\n";
                 netClose(udpSock);
-                platformWaitKey();
-                platformClearScreen();
+                waitToReturn();
                 return;
             }
             std::istringstream iss(pkt);
@@ -506,8 +461,7 @@ void OnlineClient::browseAndJoinRoom() {
                     if (hostName == loggedUser) {
                         std::cout << "\033[91m[錯誤] 不能使用同一個帳號自己跟自己對戰！\033[0m\n";
                         netClose(udpSock);
-                        platformWaitKey();
-                        platformClearScreen();
+                        waitToReturn();
                         return;
                     }
                     gotPeerInfo = true;
@@ -520,8 +474,7 @@ void OnlineClient::browseAndJoinRoom() {
     if (!gotPeerInfo) {
         std::cout << "\033[91m[逾時] 未收到伺服器的 UDP 媒合回應，請確認防火牆設定。\033[0m\n";
         netClose(udpSock);
-        platformWaitKey();
-        platformClearScreen();
+        waitToReturn();
         return;
     }
 
@@ -953,72 +906,10 @@ void OnlineClient::runOnlineMatch(SocketHandle udpSock, int roomId, int myRole,
         std::cout << "  戰績已同步上傳至世界伺服器排行榜！\n";
     }
 
-    std::cout << "  請按 Enter 鍵返回線上大廳..." << std::flush;
+    std::cout << "  請按 Enter 鍵返回選單..." << std::flush;
     while (true) {
         int k = platformWaitKey();
         if (k == KEY_ENTER || k == KEY_ESC || k == ' ') break;
     }
     platformSetCursorVisible(true);
-}
-
-void OnlineClient::runLobbyMenu() {
-    platformClearScreen();
-    while (true) {
-        std::cout << "========================================================\n";
-        std::cout << "     線上世界大廳與 P2P 對戰 (UDP Hole Punching)\n";
-        std::cout << "========================================================\n";
-        std::cout << "  [世界伺服器]： " << serverIp << ":" << serverPort << "\n";
-        std::cout << "  [線上帳號]  ： ";
-        if (isLoggedIn) {
-            std::cout << "\033[92m" << loggedUser << "\033[0m ("
-                      << userWins << "勝 " << userLosses << "敗 / 最高連鎖 " << userBestChain << ")\n";
-        } else {
-            std::cout << "\033[90m尚未登入（開房或加入對戰前請先註冊／登入）\033[0m\n";
-        }
-        std::cout << "--------------------------------------------------------\n";
-        std::cout << "  1. 設定世界伺服器 IP 與 Port\n";
-        std::cout << "  2. 註冊世界玩家帳號 (TCP)\n";
-        std::cout << "  3. 登入世界玩家帳號 (TCP)\n";
-        std::cout << "  4. 建立線上房間等待對手 (UDP Hole Punching Host)\n";
-        std::cout << "  5. 瀏覽並加入線上房間   (UDP Hole Punching Join)\n";
-        std::cout << "  6. 查看世界玩家排行榜與全球戰績\n";
-        std::cout << "  0. 返回單機主選單\n";
-        std::cout << "========================================================\n";
-        std::cout << "請輸入選項編號 (0-6): ";
-
-        std::string choice;
-        if (!std::getline(std::cin, choice)) {
-            break;
-        }
-
-        if (choice == "1") {
-            configureServer();
-        } else if (choice == "2") {
-            registerWorldAccount();
-        } else if (choice == "3") {
-            loginWorldAccount();
-        } else if (choice == "4") {
-            if (!isLoggedIn) {
-                platformClearScreen();
-                std::cout << "\033[91m[提示] 請先執行「2. 註冊」或「3. 登入」世界帳號後再開房！\033[0m\n\n";
-            } else {
-                createAndHostRoom();
-            }
-        } else if (choice == "5") {
-            if (!isLoggedIn) {
-                platformClearScreen();
-                std::cout << "\033[91m[提示] 請先執行「2. 註冊」或「3. 登入」世界帳號後再加入對戰！\033[0m\n\n";
-            } else {
-                browseAndJoinRoom();
-            }
-        } else if (choice == "6") {
-            showWorldLeaderboard();
-        } else if (choice == "0") {
-            platformClearScreen();
-            break;
-        } else {
-            platformClearScreen();
-            std::cout << "\033[91m[提示] 無效的選項，請輸入 0 ~ 6！\033[0m\n\n";
-        }
-    }
 }

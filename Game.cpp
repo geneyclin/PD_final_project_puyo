@@ -1,6 +1,7 @@
 #include "Game.h"
 #include "Platform.h"
 #include "Utils.h"
+#include "MenuUI.h"
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -40,26 +41,6 @@ void Game::moveCursorHome() const {
 
 void Game::setCursorVisible(bool visible) const {
     platformSetCursorVisible(visible);
-}
-
-std::string Game::readMaskedPassword() const {
-    std::string pass = "";
-    while (true) {
-        int ch = platformWaitKey();
-        if (ch == KEY_ENTER) {
-            std::cout << "\n";
-            break;
-        } else if (ch == KEY_BACKSPACE) {
-            if (!pass.empty()) {
-                pass.erase(pass.length() - 1);
-                std::cout << "\b \b" << std::flush;
-            }
-        } else if (ch >= 33 && ch <= 126) {
-            pass += static_cast<char>(ch);
-            std::cout << "*" << std::flush;
-        }
-    }
-    return pass;
 }
 
 int Game::findAccountIndex(const std::string& username) const {
@@ -391,82 +372,16 @@ void Game::startVersusMatch() {
 }
 
 // =========================================================
-// 帳號註冊、雙人登入與登出子系統
+// 帳號註冊、雙人登入與登出子系統（供 FTXUI 選單呼叫）
 // =========================================================
-void Game::accountMenu() {
-    clearScreen();
-    while (true) {
-        std::cout << "====================================================\n";
-        std::cout << "               玩家帳號註冊與雙人登入\n";
-        std::cout << "====================================================\n";
-        std::cout << "  [1P 目前身分]： ";
-        if (loggedInP1 >= 0) {
-            std::cout << "\033[92m" << accounts[loggedInP1].getUsername() << "\033[0m ("
-                      << accounts[loggedInP1].getWins() << "勝 "
-                      << accounts[loggedInP1].getLosses() << "敗 / 最高連鎖 "
-                      << accounts[loggedInP1].getBestChain() << ")\n";
-        } else {
-            std::cout << "未登入（訪客 " << player1.getName() << "）\n";
-        }
-
-        std::cout << "  [2P 目前身分]： ";
-        if (loggedInP2 >= 0) {
-            std::cout << "\033[96m" << accounts[loggedInP2].getUsername() << "\033[0m ("
-                      << accounts[loggedInP2].getWins() << "勝 "
-                      << accounts[loggedInP2].getLosses() << "敗 / 最高連鎖 "
-                      << accounts[loggedInP2].getBestChain() << ")\n";
-        } else {
-            std::cout << "未登入（訪客 " << player2.getName() << "）\n";
-        }
-
-        std::cout << "----------------------------------------------------\n";
-        std::cout << "  1. 註冊新帳號 (Register)\n";
-        std::cout << "  2. 1P 玩家登入 (Login 1P)\n";
-        std::cout << "  3. 2P 玩家登入 (Login 2P)\n";
-        std::cout << "  4. 登出帳號 (Logout)\n";
-        std::cout << "  0. 返回主選單\n";
-        std::cout << "====================================================\n";
-        std::cout << "請輸入選項編號 (0-4): ";
-
-        std::string subChoice;
-        if (!std::getline(std::cin, subChoice)) {
-            break;
-        }
-
-        if (subChoice == "1") {
-            registerAccount();
-        } else if (subChoice == "2") {
-            loginPlayer(1);
-        } else if (subChoice == "3") {
-            loginPlayer(2);
-        } else if (subChoice == "4") {
-            logoutMenu();
-        } else if (subChoice == "0") {
-            clearScreen();
-            break;
-        } else {
-            clearScreen();
-            std::cout << "\033[91m[提示] 無效的選項，請輸入 0 ~ 4！\033[0m\n\n";
-        }
-    }
-}
-
-void Game::registerAccount() {
-    clearScreen();
-    std::cout << "====================================================\n";
-    std::cout << "                    註冊新玩家帳號\n";
-    std::cout << "====================================================\n";
-
+bool Game::registerAccount(const std::string& username, const std::string& password,
+                           const std::string& confirm, int bindSlot, std::string& message) {
     try {
-        std::string username;
-        std::cout << "請輸入新帳號名稱（3~12 個英數字元，不可含空白）: ";
-        std::getline(std::cin, username);
-
         if (username.empty()) {
             throw std::invalid_argument("帳號名稱不可為空！");
         }
-        if (username.find(' ') != std::string::npos || username.find('\t') != std::string::npos) {
-            throw std::invalid_argument("帳號名稱不可包含空白字元！");
+        if (!isPlainToken(username)) {
+            throw std::invalid_argument("帳號名稱只能使用英數符號，不可包含空白或中文！");
         }
         if (username.length() < 3 || username.length() > 12) {
             throw std::length_error("帳號名稱長度必須介於 3 到 12 個字元之間！");
@@ -474,74 +389,55 @@ void Game::registerAccount() {
         if (findAccountIndex(username) != -1) {
             throw std::runtime_error("此帳號名稱「" + username + "」已經被註冊過了！");
         }
-
-        std::cout << "請設定密碼（至少 4 個英數符號，輸入時以 * 顯示）: ";
-        std::string pass1 = readMaskedPassword();
-        if (pass1.length() < 4) {
+        if (password.length() < 4) {
             throw std::length_error("密碼長度至少需要 4 個字元！");
         }
-
-        std::cout << "請再次輸入密碼確認: ";
-        std::string pass2 = readMaskedPassword();
-        if (pass1 != pass2) {
-            throw std::invalid_argument("兩次輸入的密碼不一致，註冊取消！");
+        if (!isPlainToken(password)) {
+            throw std::invalid_argument("密碼只能使用英數符號，不可包含空白或中文！");
+        }
+        if (password != confirm) {
+            throw std::invalid_argument("兩次輸入的密碼不一致！");
         }
 
-        Account newAcc(username, pass1);
-        accounts.push_back(newAcc);
+        accounts.push_back(Account(username, password));
         saveAccounts();
         int newIdx = static_cast<int>(accounts.size()) - 1;
 
-        std::cout << "\n\033[92m[成功] 帳號「" << username << "」註冊完成！\033[0m\n";
-        std::cout << "是否直接將此帳號設為目前對戰玩家？(輸入 1=登入1P, 2=登入2P, 直接按 Enter=暫不登入): ";
-        std::string bindSlot;
-        std::getline(std::cin, bindSlot);
-
-        if (bindSlot == "1") {
-            loggedInP1 = newIdx;
-            player1.setName(username);
-            std::cout << "已將「" << username << "」登入至 1P！\n";
-        } else if (bindSlot == "2") {
-            loggedInP2 = newIdx;
-            player2.setName(username);
-            std::cout << "已將「" << username << "」登入至 2P！\n";
+        message = "帳號「" + username + "」註冊完成！";
+        if (bindSlot == 1 || bindSlot == 2) {
+            if (bindSlot == 1) {
+                loggedInP1 = newIdx;
+                player1.setName(username);
+            } else {
+                loggedInP2 = newIdx;
+                player2.setName(username);
+            }
+            message += " 已登入至 " + intToString(bindSlot) + "P。";
         }
+        return true;
     } catch (const std::exception& e) {
-        std::cout << "\n\033[91m[註冊失敗] " << e.what() << "\033[0m\n";
+        message = std::string("註冊失敗：") + e.what();
+        return false;
     }
-
-    std::cout << "\n請按任意鍵返回帳號選單...";
-    platformWaitKey();
-    clearScreen();
 }
 
-void Game::loginPlayer(int playerNumber) {
-    clearScreen();
-    std::cout << "====================================================\n";
-    std::cout << "                    " << playerNumber << "P 玩家帳號登入\n";
-    std::cout << "====================================================\n";
-
+bool Game::loginPlayer(int playerNumber, const std::string& username,
+                       const std::string& password, std::string& message) {
     try {
         if (accounts.empty()) {
-            throw std::runtime_error("系統目前尚無任何已註冊帳號，請先選擇「註冊新帳號」！");
+            throw std::runtime_error("目前尚無任何已註冊帳號，請先到「註冊新帳號」建立！");
         }
-
-        std::string username;
-        std::cout << "請輸入帳號名稱: ";
-        std::getline(std::cin, username);
+        if (username.empty()) {
+            throw std::invalid_argument("請輸入帳號名稱！");
+        }
 
         int idx = findAccountIndex(username);
         if (idx == -1) {
             throw std::invalid_argument("找不到帳號「" + username + "」，請確認名稱或先完成註冊！");
         }
-
-        std::cout << "請輸入密碼: ";
-        std::string pass = readMaskedPassword();
-
-        if (!accounts[idx].checkPassword(pass)) {
+        if (!accounts[idx].checkPassword(password)) {
             throw std::invalid_argument("密碼錯誤，登入失敗！");
         }
-
         if (playerNumber == 1 && loggedInP2 == idx) {
             throw std::runtime_error("此帳號目前已在 2P 登入中，雙人對戰請登入不同帳號！");
         }
@@ -557,165 +453,71 @@ void Game::loginPlayer(int playerNumber) {
             player2.setName(accounts[idx].getUsername());
         }
 
-        std::cout << "\n\033[92m[登入成功] 歡迎回來，" << accounts[idx].getUsername()
-                  << "！已綁定至 " << playerNumber << "P。\033[0m\n";
+        message = "歡迎回來，" + accounts[idx].getUsername() + "！已登入至 " +
+                  intToString(playerNumber) + "P。";
+        return true;
     } catch (const std::exception& e) {
-        std::cout << "\n\033[91m[登入失敗] " << e.what() << "\033[0m\n";
+        message = std::string("登入失敗：") + e.what();
+        return false;
     }
-
-    std::cout << "\n請按任意鍵返回帳號選單...";
-    platformWaitKey();
-    clearScreen();
 }
 
-void Game::logoutMenu() {
-    clearScreen();
-    std::cout << "====================================================\n";
-    std::cout << "                      登出玩家帳號\n";
-    std::cout << "====================================================\n";
-    std::cout << "  1. 登出 1P（目前：" << player1.getName() << "）\n";
-    std::cout << "  2. 登出 2P（目前：" << player2.getName() << "）\n";
-    std::cout << "  3. 雙方同時登出\n";
-    std::cout << "  0. 取消返回\n";
-    std::cout << "請選擇: ";
-
-    std::string sel;
-    std::getline(std::cin, sel);
-
-    if (sel == "1") {
+void Game::logoutPlayer(int playerNumber) {
+    if (playerNumber == 1) {
         loggedInP1 = -1;
         player1.setName("Guest1");
-        std::cout << "\n1P 已登出並恢復為訪客 Guest1。\n";
-    } else if (sel == "2") {
+    } else if (playerNumber == 2) {
         loggedInP2 = -1;
         player2.setName("Guest2");
-        std::cout << "\n2P 已登出並恢復為訪客 Guest2。\n";
-    } else if (sel == "3") {
-        loggedInP1 = -1;
-        loggedInP2 = -1;
-        player1.setName("Guest1");
-        player2.setName("Guest2");
-        std::cout << "\n1P 與 2P 皆已登出。\n";
-    } else {
-        clearScreen();
-        return;
     }
-
-    std::cout << "請按任意鍵返回帳號選單...";
-    platformWaitKey();
-    clearScreen();
 }
 
-void Game::configureMatchSettings() {
-    clearScreen();
-    std::cout << "====================================================\n";
-    std::cout << "                    對戰賽制設定\n";
-    std::cout << "====================================================\n";
-    std::cout << "目前搶勝局數: 搶 " << targetWins << " 勝\n\n";
-
-    try {
-        std::cout << "請輸入搶勝局數 (1 ~ 5，例如輸入 2 代表三戰兩勝 BO3，直接按 Enter 維持原設定): ";
-        std::string winsInput;
-        std::getline(std::cin, winsInput);
-
-        if (!winsInput.empty()) {
-            std::istringstream iss(winsInput);
-            int parsedWins = 0;
-            char extraChar = 0;
-            if (!(iss >> parsedWins) || (iss >> extraChar)) {
-                throw std::invalid_argument("搶勝局數必須為純整數！");
-            }
-            if (parsedWins < 1 || parsedWins > 5) {
-                throw std::out_of_range("搶勝局數必須介於 1 到 5 之間！");
-            }
-            targetWins = parsedWins;
-            std::cout << "\n\033[92m賽制已更新為「搶 " << targetWins << " 勝制」！\033[0m\n";
-        } else {
-            std::cout << "\n維持原賽制設定。\n";
-        }
-    } catch (const std::exception& e) {
-        std::cout << "\n\033[91m[輸入錯誤] " << e.what() << "\033[0m\n";
-    }
-
-    std::cout << "請按任意鍵返回主選單...";
-    platformWaitKey();
-    clearScreen();
+bool Game::isPlayerLoggedIn(int playerNumber) const {
+    return getLoggedInAccount(playerNumber) != NULL;
 }
 
-void Game::showInstructions() const {
-    clearScreen();
-    std::cout << "====================================================================\n";
-    std::cout << "             《魔法氣泡 Puyo Puyo eSports》規則與操作說明\n";
-    std::cout << "====================================================================\n";
-    std::cout << "【重要提醒】開始對戰前，請將電腦輸入法切換為「英文 (ENG)」模式！\n\n";
-    std::cout << "【遊戲規則】\n";
-    std::cout << " 1. 每次從上方落下一組 2 顆相連氣泡，大括號 {R} 代表旋轉軸心氣泡。\n";
-    std::cout << " 2. 依照正統 Puyo Puyo 規則，氣泡「只能加速落下，不能瞬間下砸到底」。\n";
-    std::cout << " 3. 上下左右相連達 4 顆（含）以上同色氣泡即可消除；上方氣泡逐格落下後\n";
-    std::cout << "    若再次湊滿 4 顆同色氣泡，將觸發高倍率的「連鎖 (Chain)」！\n";
-    std::cout << " 4. 消除產生的攻擊分數會換算成「懲罰干擾氣泡 [@]」進入對手預告區；\n";
-    std::cout << "    當對手放置氣泡且未觸發消除時，干擾氣泡會從頂端一排排砸落下來！\n";
-    std::cout << " 5. 相殺（抵銷）：在預告干擾砸落前，若自己成功消除氣泡，可優先抵銷\n";
-    std::cout << "    預告區的干擾氣泡，多出的威力還會反擊回對手！\n";
-    std::cout << " 6. 頂端左起第 3 欄的紅色「X」位置若被氣泡堵住，該局即判定敗北。\n\n";
-    std::cout << "【雙人同機按鍵配置】\n";
-    std::cout << "  1P（左側鍵盤）                2P（右側鍵盤）\n";
-    std::cout << "  - 左右移動： A / D            - 左右移動： ← / →（方向鍵）\n";
-    std::cout << "  - 順時針旋： W 或 E           - 順時針旋： ↑ 或 L 或 .\n";
-    std::cout << "  - 逆時針旋： Q                - 逆時針旋： K 或 ,\n";
-    std::cout << "  - 加速落下： S（可按住加速）  - 加速落下： ↓（可按住加速）\n";
-    std::cout << "  - 系統控制： P 暫停 / 繼續    | ESC 結束對戰返回選單\n";
-    std::cout << "====================================================================\n";
-    std::cout << "請按任意鍵返回主選單...";
-    platformWaitKey();
-    clearScreen();
+std::string Game::getPlayerName(int playerNumber) const {
+    return (playerNumber == 1) ? player1.getName() : player2.getName();
 }
 
-void Game::showLeaderboardAndRecords() const {
-    clearScreen();
-    std::cout << "========================================================================\n";
-    std::cout << "                         註冊玩家生涯排行榜\n";
-    std::cout << "========================================================================\n";
+const Account* Game::getLoggedInAccount(int playerNumber) const {
+    int idx = (playerNumber == 1) ? loggedInP1 : loggedInP2;
+    if (idx >= 0 && idx < static_cast<int>(accounts.size())) {
+        return &accounts[idx];
+    }
+    return NULL;
+}
 
-    if (accounts.empty()) {
-        std::cout << "  目前尚無已註冊的玩家帳號。\n";
-    } else {
-        // 複製一份帳號清單並使用重載過的 Account::operator> 進行簡單排序
-        std::vector<Account> sortedList = accounts;
-        int n = static_cast<int>(sortedList.size());
-        for (int i = 0; i < n - 1; i++) {
-            for (int j = i + 1; j < n; j++) {
-                if (sortedList[j] > sortedList[i]) {
-                    Account temp = sortedList[i];
-                    sortedList[i] = sortedList[j];
-                    sortedList[j] = temp;
-                }
+int Game::getTargetWins() const {
+    return targetWins;
+}
+
+void Game::setTargetWins(int wins) {
+    targetWins = clampValue(wins, 1, 5);
+}
+
+std::vector<Account> Game::getSortedAccounts() const {
+    // 複製一份帳號清單並使用重載過的 Account::operator> 進行簡單排序
+    std::vector<Account> sortedList = accounts;
+    int n = static_cast<int>(sortedList.size());
+    for (int i = 0; i < n - 1; i++) {
+        for (int j = i + 1; j < n; j++) {
+            if (sortedList[j] > sortedList[i]) {
+                Account temp = sortedList[i];
+                sortedList[i] = sortedList[j];
+                sortedList[j] = temp;
             }
         }
-
-        for (int i = 0; i < n; i++) {
-            std::cout << "  #" << (i + 1) << "  " << sortedList[i] << "\n";
-        }
     }
+    return sortedList;
+}
 
-    std::cout << "\n========================================================================\n";
-    std::cout << "                          近期雙人對戰紀錄\n";
-    std::cout << "========================================================================\n";
+const std::vector<MatchRecord>& Game::getRecords() const {
+    return records;
+}
 
-    if (records.empty()) {
-        std::cout << "  目前尚無對戰紀錄，快開始第一場雙人對戰吧！\n";
-    } else {
-        int total = static_cast<int>(records.size());
-        int startIdx = (total > 10) ? (total - 10) : 0;
-        for (int i = startIdx; i < total; i++) {
-            std::cout << "  " << (i + 1) << ". " << records[i] << "\n";
-        }
-    }
-
-    std::cout << "========================================================================\n";
-    std::cout << "請按任意鍵返回主選單...";
-    platformWaitKey();
-    clearScreen();
+OnlineClient& Game::getOnlineClient() {
+    return onlineClient;
 }
 
 // =========================================================
@@ -811,52 +613,28 @@ void Game::saveRecords() const {
 }
 
 void Game::run() {
-    clearScreen();
+    // 選單狀態（輸入框內容、目前分頁）保存在 menu 物件中，
+    // 每次對戰結束返回選單時都會維持玩家上次的位置
+    MenuUI menu(*this);
 
     while (true) {
-        std::cout << "========================================================\n";
-        std::cout << "       C++ 魔法氣泡雙人對戰 (Puyo Puyo eSports)\n";
-        std::cout << "========================================================\n";
-        std::cout << "  [1P 玩家]： " << player1.getName()
-                  << (loggedInP1 >= 0 ? " \033[92m(已登入)\033[0m" : " \033[90m(訪客)\033[0m") << "\n";
-        std::cout << "  [2P 玩家]： " << player2.getName()
-                  << (loggedInP2 >= 0 ? " \033[92m(已登入)\033[0m" : " \033[90m(訪客)\033[0m") << "\n";
-        std::cout << "  [目前賽制]： 搶 " << targetWins << " 勝制\n";
-        std::cout << "  [貼心提示]： 對戰前請先切換至「英文輸入法 (ENG)」\n";
-        std::cout << "--------------------------------------------------------\n";
-        std::cout << "  1. 開始單機雙人對戰 (1P vs 2P 同機互打)\n";
-        std::cout << "  2. 線上世界大廳與 P2P 對戰 (UDP Hole Punching)\n";
-        std::cout << "  3. 本機帳號註冊與雙人登入系統\n";
-        std::cout << "  4. 查看本機玩家排行榜與歷史戰績\n";
-        std::cout << "  5. 設定單機搶勝局數 (BO1 ~ BO9)\n";
-        std::cout << "  6. 規則與雙人按鍵說明\n";
-        std::cout << "  0. 離開遊戲\n";
-        std::cout << "========================================================\n";
-        std::cout << "請輸入選項編號 (0-6): ";
+        MenuRequest req = menu.show();
 
-        std::string choice;
-        if (!std::getline(std::cin, choice)) {
+        if (req.action == MenuRequest::QUIT) {
             break;
         }
 
-        if (choice == "1") {
+        clearScreen();
+        if (req.action == MenuRequest::LOCAL_MATCH) {
             startVersusMatch();
-        } else if (choice == "2") {
-            onlineClient.runLobbyMenu();
-        } else if (choice == "3") {
-            accountMenu();
-        } else if (choice == "4") {
-            showLeaderboardAndRecords();
-        } else if (choice == "5") {
-            configureMatchSettings();
-        } else if (choice == "6") {
-            showInstructions();
-        } else if (choice == "0") {
-            std::cout << "\n感謝遊玩《C++ 魔法氣泡雙人對戰》，再見！\n";
-            break;
-        } else {
-            clearScreen();
-            std::cout << "\033[91m[提示] 無效的選項，請輸入 0 ~ 6！\033[0m\n\n";
+        } else if (req.action == MenuRequest::HOST_ROOM) {
+            onlineClient.hostRoom(req.targetWins);
+        } else if (req.action == MenuRequest::JOIN_ROOM) {
+            onlineClient.joinRoom(req.roomId);
         }
+        clearScreen();
     }
+
+    clearScreen();
+    std::cout << "感謝遊玩《C++ 魔法氣泡雙人對戰》，再見！\n";
 }

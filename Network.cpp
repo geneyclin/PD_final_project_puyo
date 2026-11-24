@@ -7,6 +7,9 @@ typedef int SockLenType;
 #else
 #include <unistd.h>
 #include <fcntl.h>
+#include <cerrno>
+#include <sys/select.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -160,7 +163,54 @@ bool netTcpConnect(SocketHandle sock, const std::string& ip, int port) {
     if (addr.sin_addr.s_addr == INADDR_NONE) {
         return false;
     }
-    return connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+
+    // 以非阻塞 connect + select 實作 3 秒連線逾時，避免 IP 錯誤時選單卡住數十秒
+    const int TIMEOUT_SEC = 3;
+    netSetNonBlocking(sock);
+    int ret = connect(sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    if (ret != 0) {
+#ifdef _WIN32
+        bool inProgress = (WSAGetLastError() == WSAEWOULDBLOCK);
+#else
+        bool inProgress = (errno == EINPROGRESS);
+#endif
+        if (!inProgress) {
+            netSetBlocking(sock);
+            return false;
+        }
+
+        fd_set writeSet;
+        FD_ZERO(&writeSet);
+        FD_SET(sock, &writeSet);
+        struct timeval tv;
+        tv.tv_sec = TIMEOUT_SEC;
+        tv.tv_usec = 0;
+        if (select(static_cast<int>(sock) + 1, NULL, &writeSet, NULL, &tv) <= 0) {
+            netSetBlocking(sock);
+            return false;
+        }
+
+        int soError = 0;
+        SockLenType errLen = sizeof(soError);
+        getsockopt(sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soError), &errLen);
+        if (soError != 0) {
+            netSetBlocking(sock);
+            return false;
+        }
+    }
+    netSetBlocking(sock);
+
+    // 讀取回應同樣設定逾時，避免伺服器無回應時永久等待
+#ifdef _WIN32
+    DWORD recvTimeout = TIMEOUT_SEC * 1000;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&recvTimeout), sizeof(recvTimeout));
+#else
+    struct timeval rtv;
+    rtv.tv_sec = TIMEOUT_SEC;
+    rtv.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rtv), sizeof(rtv));
+#endif
+    return true;
 }
 
 bool netTcpSendLine(SocketHandle sock, const std::string& line) {

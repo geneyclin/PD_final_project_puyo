@@ -13,6 +13,13 @@ struct ReliableUdpEvent {
     int ticksUntilResend;
 };
 
+// 世界伺服器上等待中的對戰房間資訊（供選單顯示房間列表）
+struct RoomInfo {
+    int roomId;
+    std::string hostName;
+    int targetWins;
+};
+
 class OnlineClient {
 private:
     std::string serverIp;
@@ -26,14 +33,6 @@ private:
 
     // 單次 TCP 請求輔助
     bool sendTcpRequest(const std::string& req, std::vector<std::string>& respLines) const;
-
-    // 子選單功能
-    void configureServer();
-    void registerWorldAccount();
-    void loginWorldAccount();
-    void showWorldLeaderboard() const;
-    void createAndHostRoom();
-    void browseAndJoinRoom();
 
     // UDP Hole Punching 打洞程序
     bool performUdpHolePunch(SocketHandle udpSock, int roomId, int myRole,
@@ -58,8 +57,32 @@ private:
 public:
     OnlineClient();
 
-    // 進入線上世界大廳選單
-    void runLobbyMenu();
+    // ---- 伺服器設定與帳號（供 FTXUI 選單呼叫，成功回傳 true，message 為結果說明）----
+    bool setServer(const std::string& ip, const std::string& portText, std::string& message);
+    std::string getServerIp() const;
+    int getServerPort() const;
+    bool testConnection(std::string& message) const;
+
+    bool registerAccount(const std::string& user, const std::string& pass,
+                         const std::string& confirm, std::string& message);
+    bool login(const std::string& user, const std::string& pass, std::string& message);
+    void logout();
+
+    bool loggedIn() const;
+    std::string getUsername() const;
+    int getWins() const;
+    int getLosses() const;
+    int getBestChain() const;
+    int getHighScore() const;
+
+    // ---- 大廳查詢 ----
+    bool fetchRooms(std::vector<RoomInfo>& rooms, std::string& message) const;
+    bool fetchLeaderboard(std::vector<std::string>& ranks,
+                          std::vector<std::string>& matches, std::string& message) const;
+
+    // ---- 進入對戰（在 FTXUI 選單之外以原本的 ASCII 畫面執行）----
+    void hostRoom(int targetWins);
+    void joinRoom(int roomId);
 };
 
 #endif
