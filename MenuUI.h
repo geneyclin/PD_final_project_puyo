@@ -13,18 +13,27 @@ class Game;
 // 再交由原本的 ASCII 對戰畫面執行，結束後重新開啟選單
 // =========================================================
 struct MenuRequest {
-    enum Action { QUIT, LOCAL_MATCH, HOST_ROOM, JOIN_ROOM };
+    enum Action { QUIT, LOCAL_MATCH, HOST_ROOM, JOIN_ROOM, DIRECT_HOST, DIRECT_JOIN };
 
     Action action;
-    int targetWins;   // HOST_ROOM 使用：開房的搶勝局數
-    int roomId;       // JOIN_ROOM 使用：要加入的房號
+    int targetWins;       // 開房或直連房主的搶勝局數
+    int roomId;           // JOIN_ROOM 使用：要加入的房號
+    std::string nickname; // 免 Server IP 直連使用的玩家暱稱
+    std::string directIp; // DIRECT_JOIN 使用：房主 IP
+    int directPort;       // 免 Server IP 直連使用的 UDP Port
 
-    MenuRequest() : action(QUIT), targetWins(2), roomId(0) {}
+    MenuRequest()
+        : action(QUIT),
+          targetWins(2),
+          roomId(0),
+          nickname("Player1"),
+          directIp("127.0.0.1"),
+          directPort(6000) {}
 };
 
 // 選單上顯示的操作結果訊息
 struct UiMessage {
-    enum Level { INFO, SUCCESS, ERROR };
+    enum Level { INFO, SUCCESS, ERR };
 
     std::string text;
     Level level;
@@ -35,7 +44,7 @@ struct UiMessage {
 
 // =========================================================
 // FTXUI 圖形化終端機選單 (MenuUI)
-// 分頁：本機對戰 / 本機帳號 / 線上對戰 / 排行榜 / 遊戲說明 / 離開
+// 分頁：本機對戰 / 本機帳號 / 線上對戰 / IP 直連 / 排行榜 / 遊戲說明 / 離開
 // 所有輸入框內容與目前分頁都保存在成員變數中，對戰結束回到選單時會維持原狀
 // =========================================================
 class MenuUI {
@@ -74,6 +83,15 @@ private:
     int roomSelected;
     int hostWinsIndex;
     UiMessage onlineMsg;
+
+    // ---- 免 Server IP 直連 ----
+    int directMode;              // 0 = 當房主等待連入, 1 = 輸入對方 IP 加入
+    std::string directNickInput;
+    std::string directIpInput;
+    std::string directPortInput;
+    int directWinsIndex;
+    std::string cachedLocalIp;
+    UiMessage directMsg;
 
     // ---- 排行榜 ----
     int rankMode;                // 0 = 本機排行, 1 = 本機戰績, 2 = 世界排行

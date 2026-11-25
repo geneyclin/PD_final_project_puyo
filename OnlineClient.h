@@ -42,8 +42,9 @@ private:
                              NetEndpoint& lockedPeerEp,
                              bool& useServerRelay) const;
 
-    // 線上 P2P 即時對戰主迴圈
+    // 線上 P2P 即時對戰主迴圈（roomId == 0 代表免 Server IP 直連模式，不回報世界伺服器）
     void runOnlineMatch(SocketHandle udpSock, int roomId, int myRole,
+                        const std::string& myPlayerName,
                         const std::string& opponentName, int targetWins,
                         const NetEndpoint& serverEp,
                         const NetEndpoint& lockedPeerEp,
@@ -80,9 +81,13 @@ public:
     bool fetchLeaderboard(std::vector<std::string>& ranks,
                           std::vector<std::string>& matches, std::string& message) const;
 
-    // ---- 進入對戰（在 FTXUI 選單之外以原本的 ASCII 畫面執行）----
+    // ---- 進入對戰（世界伺服器大廳模式）----
     void hostRoom(int targetWins);
     void joinRoom(int roomId);
+
+    // ---- 免 Server 直接輸入 IP:Port 雙機直連對戰 ----
+    void directHost(const std::string& myNickname, int listenPort, int targetWins);
+    void directJoin(const std::string& myNickname, const std::string& hostIp, int hostPort);
 };
 
 #endif

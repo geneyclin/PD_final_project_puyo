@@ -407,7 +407,7 @@ void OnlineClient::hostRoom(int targetWins) {
     bool useRelay = false;
     performUdpHolePunch(udpSock, roomId, 1, serverEp, peerPubEp, peerLanEp, lockedPeerEp, useRelay);
 
-    runOnlineMatch(udpSock, roomId, 1, opponentName, targetWins, serverEp, lockedPeerEp, useRelay);
+    runOnlineMatch(udpSock, roomId, 1, loggedUser, opponentName, targetWins, serverEp, lockedPeerEp, useRelay);
     netClose(udpSock);
     platformClearScreen();
 }
@@ -484,7 +484,184 @@ void OnlineClient::joinRoom(int roomId) {
     bool useRelay = false;
     performUdpHolePunch(udpSock, roomId, 2, serverEp, peerPubEp, peerLanEp, lockedPeerEp, useRelay);
 
-    runOnlineMatch(udpSock, roomId, 2, hostName, targetWins, serverEp, lockedPeerEp, useRelay);
+    runOnlineMatch(udpSock, roomId, 2, loggedUser, hostName, targetWins, serverEp, lockedPeerEp, useRelay);
+    netClose(udpSock);
+    platformClearScreen();
+}
+
+void OnlineClient::directHost(const std::string& myNickname, int listenPort, int targetWins) {
+    platformClearScreen();
+    std::cout << "============================================================\n";
+    std::cout << "          免 Server 雙機 IP 直連 — 建立等待 (Host)\n";
+    std::cout << "============================================================\n";
+
+    SocketHandle udpSock = netCreateUdp();
+    if (udpSock == INVALID_SOCK || !netBind(udpSock, listenPort)) {
+        std::cout << "\033[91m[錯誤] 無法綁定 UDP Port " << listenPort
+                  << "（可能已被其他程式或 server.exe 佔用，請改用其他 Port 如 6000）！\033[0m\n";
+        netClose(udpSock);
+        waitToReturn();
+        return;
+    }
+    netSetNonBlocking(udpSock);
+
+    std::string localIp = netDetectLocalIp();
+    std::cout << "  你的暱稱    : " << myNickname << "\n";
+    std::cout << "  本機區網 IP : \033[92m" << localIp << "\033[0m\n";
+    std::cout << "  監聽 Port   : \033[92m" << listenPort << "\033[0m\n";
+    std::cout << "  對戰賽制    : 搶 " << targetWins << " 勝制\n";
+    std::cout << "------------------------------------------------------------\n";
+    std::cout << "  -> 同 Wi-Fi / 手機熱點 / Tailscale：請對方填入上方「本機區網 IP」與 Port\n";
+    std::cout << "  -> 跨外網直連：請給對方你的「公網 IP」，並確認路由器已轉發 UDP " << listenPort << "\n";
+    std::cout << "\n正在等待對手連入（按 ESC 可隨時取消返回選單）...\n";
+
+    platformEnterRawInput();
+    platformFlushInput();
+
+    NetEndpoint peerEp;
+    std::string guestName = "";
+    bool connected = false;
+
+    while (!connected) {
+        int key = platformPollKey();
+        if (key == KEY_ESC) {
+            platformLeaveRawInput();
+            netClose(udpSock);
+            platformClearScreen();
+            return;
+        }
+
+        NetEndpoint sender;
+        std::string pkt;
+        while (netUdpRecvFrom(udpSock, sender, pkt)) {
+            std::istringstream iss(pkt);
+            std::string cmd;
+            iss >> cmd;
+            if (cmd == "DIRECT_JOIN") {
+                iss >> guestName;
+                if (guestName.empty()) {
+                    guestName = "Player2";
+                }
+                peerEp = sender;
+                connected = true;
+                break;
+            }
+        }
+        platformSleepMs(50);
+    }
+
+    // 回覆確認封包並完成三向握手，確保雙方同時進入第一局
+    std::string acceptMsg = "DIRECT_ACCEPT " + myNickname + " " + intToString(targetWins);
+    for (int t = 0; t < 25; t++) {
+        if (t % 4 == 0) {
+            netUdpSendTo(udpSock, peerEp, acceptMsg);
+        }
+        NetEndpoint sender;
+        std::string pkt;
+        bool gotAck = false;
+        while (netUdpRecvFrom(udpSock, sender, pkt)) {
+            if (pkt.substr(0, 10) == "DIRECT_ACK") {
+                gotAck = true;
+                break;
+            }
+            if (pkt.substr(0, 11) == "DIRECT_JOIN") {
+                netUdpSendTo(udpSock, peerEp, acceptMsg);
+            }
+        }
+        if (gotAck) {
+            break;
+        }
+        platformSleepMs(40);
+    }
+    platformLeaveRawInput();
+
+    std::cout << "\n\033[92m[直連成功] 對手「" << guestName << "」(" << peerEp.ip << ":"
+              << peerEp.port << ") 已連入，即將開始對戰！\033[0m\n";
+    platformSleepMs(600);
+
+    runOnlineMatch(udpSock, 0, 1, myNickname, guestName, targetWins, NetEndpoint(), peerEp, false);
+    netClose(udpSock);
+    platformClearScreen();
+}
+
+void OnlineClient::directJoin(const std::string& myNickname, const std::string& hostIp, int hostPort) {
+    platformClearScreen();
+    std::cout << "============================================================\n";
+    std::cout << "          免 Server 雙機 IP 直連 — 連線加入 (Join)\n";
+    std::cout << "============================================================\n";
+    std::cout << "  你的暱稱 : " << myNickname << "\n";
+    std::cout << "  目標房主 : " << hostIp << ":" << hostPort << "\n";
+    std::cout << "\n正在發送 UDP 直連請求（按 ESC 可取消）...\n";
+
+    SocketHandle udpSock = netCreateUdp();
+    if (udpSock == INVALID_SOCK || !netBind(udpSock, 0)) {
+        std::cout << "\033[91m[錯誤] 無法建立本機 UDP Socket！\033[0m\n";
+        netClose(udpSock);
+        waitToReturn();
+        return;
+    }
+    netSetNonBlocking(udpSock);
+
+    NetEndpoint targetEp(hostIp, hostPort);
+    NetEndpoint lockedHostEp = targetEp;
+    std::string hostName = "Host";
+    int targetWins = 2;
+    bool accepted = false;
+
+    platformEnterRawInput();
+    platformFlushInput();
+
+    for (int tick = 0; tick < 160 && !accepted; tick++) {
+        int key = platformPollKey();
+        if (key == KEY_ESC) {
+            platformLeaveRawInput();
+            netClose(udpSock);
+            platformClearScreen();
+            return;
+        }
+
+        if (tick % 4 == 0) {
+            netUdpSendTo(udpSock, targetEp, "DIRECT_JOIN " + myNickname);
+        }
+
+        NetEndpoint sender;
+        std::string pkt;
+        while (netUdpRecvFrom(udpSock, sender, pkt)) {
+            std::istringstream iss(pkt);
+            std::string cmd;
+            iss >> cmd;
+            if (cmd == "DIRECT_ACCEPT") {
+                iss >> hostName >> targetWins;
+                if (targetWins < 1 || targetWins > 9) {
+                    targetWins = 2;
+                }
+                lockedHostEp = sender;
+                accepted = true;
+                break;
+            }
+        }
+        platformSleepMs(50);
+    }
+    platformLeaveRawInput();
+
+    if (!accepted) {
+        std::cout << "\n\033[91m[連線逾時] 無法連上 " << hostIp << ":" << hostPort
+                  << "！請確認房主已按下「建立直連等待」、IP/Port 正確且防火牆已允許。\033[0m\n";
+        netClose(udpSock);
+        waitToReturn();
+        return;
+    }
+
+    for (int k = 0; k < 3; k++) {
+        netUdpSendTo(udpSock, lockedHostEp, "DIRECT_ACK");
+        platformSleepMs(35);
+    }
+
+    std::cout << "\n\033[92m[直連成功] 已連上房主「" << hostName << "」（搶 "
+              << targetWins << " 勝），即將開始對戰！\033[0m\n";
+    platformSleepMs(500);
+
+    runOnlineMatch(udpSock, 0, 2, myNickname, hostName, targetWins, NetEndpoint(), lockedHostEp, false);
     netClose(udpSock);
     platformClearScreen();
 }
@@ -565,11 +742,12 @@ void OnlineClient::renderOnlineBattleFrame(const Player& me, const Player& peer,
 }
 
 void OnlineClient::runOnlineMatch(SocketHandle udpSock, int roomId, int myRole,
+                                  const std::string& myPlayerName,
                                   const std::string& opponentName, int targetWins,
                                   const NetEndpoint& serverEp,
                                   const NetEndpoint& lockedPeerEp,
                                   bool useServerRelay) {
-    Player me(loggedUser, targetWins);
+    Player me(myPlayerName, targetWins);
     Player peer(opponentName, targetWins);
     Player attackSink("Sink", 999); // 多型攔截本機抵銷後剩餘要送給遠端對手的攻擊量
 
@@ -877,33 +1055,38 @@ void OnlineClient::runOnlineMatch(SocketHandle udpSock, int roomId, int myRole,
     }
 
     if (!peerQuit && (me.getWins() >= targetWins || peer.getWins() >= targetWins)) {
-        // 完賽後自動透過 TCP 向世界伺服器回報戰績（Server 會以 roomId 自動去重，避免雙方重複計分）
-        std::string hostUser = (myRole == 1) ? me.getName() : peer.getName();
-        std::string guestUser = (myRole == 1) ? peer.getName() : me.getName();
-        int hostWins = (myRole == 1) ? me.getWins() : peer.getWins();
-        int guestWins = (myRole == 1) ? peer.getWins() : me.getWins();
-        int hostChain = (myRole == 1) ? me.getMaxChain() : peer.getMaxChain();
-        int guestChain = (myRole == 1) ? peer.getMaxChain() : me.getMaxChain();
-        int hostScore = (myRole == 1) ? me.getBestRoundScore() : peer.getBestRoundScore();
-        int guestScore = (myRole == 1) ? peer.getBestRoundScore() : me.getBestRoundScore();
-
-        std::ostringstream rep;
-        rep << "REPORT_MATCH " << roomId << " " << hostUser << " " << guestUser << " "
-            << hostWins << " " << guestWins << " "
-            << hostChain << " " << guestChain << " "
-            << hostScore << " " << guestScore;
-
-        std::vector<std::string> resp;
-        sendTcpRequest(rep.str(), resp);
-
         bool iWonMatch = (me.getWins() > peer.getWins());
-        if (iWonMatch) userWins++; else userLosses++;
-        userBestChain = getMax(userBestChain, me.getMaxChain());
-        userHighScore = getMax(userHighScore, me.getBestRoundScore());
+        if (roomId > 0) {
+            // 世界伺服器大廳模式：完賽後自動透過 TCP 回報戰績
+            std::string hostUser = (myRole == 1) ? me.getName() : peer.getName();
+            std::string guestUser = (myRole == 1) ? peer.getName() : me.getName();
+            int hostWins = (myRole == 1) ? me.getWins() : peer.getWins();
+            int guestWins = (myRole == 1) ? peer.getWins() : me.getWins();
+            int hostChain = (myRole == 1) ? me.getMaxChain() : peer.getMaxChain();
+            int guestChain = (myRole == 1) ? peer.getMaxChain() : me.getMaxChain();
+            int hostScore = (myRole == 1) ? me.getBestRoundScore() : peer.getBestRoundScore();
+            int guestScore = (myRole == 1) ? peer.getBestRoundScore() : me.getBestRoundScore();
 
-        std::cout << "\n  *** 線上 P2P 比賽結束！最終勝者："
-                  << (iWonMatch ? me.getName() : peer.getName()) << " ！ ***\n";
-        std::cout << "  戰績已同步上傳至世界伺服器排行榜！\n";
+            std::ostringstream rep;
+            rep << "REPORT_MATCH " << roomId << " " << hostUser << " " << guestUser << " "
+                << hostWins << " " << guestWins << " "
+                << hostChain << " " << guestChain << " "
+                << hostScore << " " << guestScore;
+
+            std::vector<std::string> resp;
+            sendTcpRequest(rep.str(), resp);
+
+            if (iWonMatch) userWins++; else userLosses++;
+            userBestChain = getMax(userBestChain, me.getMaxChain());
+            userHighScore = getMax(userHighScore, me.getBestRoundScore());
+
+            std::cout << "\n  *** 線上 P2P 比賽結束！最終勝者："
+                      << (iWonMatch ? me.getName() : peer.getName()) << " ！ ***\n";
+            std::cout << "  戰績已同步上傳至世界伺服器排行榜！\n";
+        } else {
+            std::cout << "\n  *** IP 直連對戰結束！最終勝者："
+                      << (iWonMatch ? me.getName() : peer.getName()) << " ！ ***\n";
+        }
     }
 
     std::cout << "  請按 Enter 鍵返回選單..." << std::flush;

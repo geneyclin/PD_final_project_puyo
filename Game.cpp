@@ -168,7 +168,7 @@ void Game::renderBattleFrame(int roundNumber, bool paused) const {
     out += padRight(p1Msg, PANEL_W) + " | " + padRight(p2Msg, PANEL_W) + "\n";
 
     out += padRight("------------------------------------------------------------------------", LINE_W) + "\n";
-    out += padRight(" 1P(左): [A/D]左右移動 [W/E]順旋 [Q]逆旋 [S]加速落下   ({R}=旋轉軸心)", LINE_W) + "\n";
+    out += padRight(" 1P(左): [A/D]左右移動 [W/E]順旋 [Q]逆旋 [S]加速落下   ({*}=旋轉軸心)", LINE_W) + "\n";
     out += padRight(" 2P(右): [←/→]左右移動 [↑/L]順旋 [K]逆旋 [↓]加速落下 | [P]暫停 [ESC]選單", LINE_W) + "\n";
 
     moveCursorHome();
@@ -631,6 +631,10 @@ void Game::run() {
             onlineClient.hostRoom(req.targetWins);
         } else if (req.action == MenuRequest::JOIN_ROOM) {
             onlineClient.joinRoom(req.roomId);
+        } else if (req.action == MenuRequest::DIRECT_HOST) {
+            onlineClient.directHost(req.nickname, req.directPort, req.targetWins);
+        } else if (req.action == MenuRequest::DIRECT_JOIN) {
+            onlineClient.directJoin(req.nickname, req.directIp, req.directPort);
         }
         clearScreen();
     }

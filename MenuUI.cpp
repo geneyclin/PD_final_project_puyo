@@ -1,5 +1,6 @@
 #include "MenuUI.h"
 #include "Game.h"
+#include "Network.h"
 #include "Utils.h"
 
 #include <functional>
@@ -145,7 +146,7 @@ Element MessageLine(const UiMessage& msg) {
     if (msg.text.empty()) {
         return text("");
     }
-    if (msg.level == UiMessage::ERROR) {
+    if (msg.level == UiMessage::ERR) {
         return paragraph("✗ " + msg.text) | color(kDanger);
     }
     if (msg.level == UiMessage::SUCCESS) {
@@ -202,6 +203,12 @@ MenuUI::MenuUI(Game& g)
       worldAuthView(0),
       roomSelected(0),
       hostWinsIndex(1),
+      directMode(0),
+      directNickInput("Player1"),
+      directIpInput("127.0.0.1"),
+      directPortInput("6000"),
+      directWinsIndex(1),
+      cachedLocalIp(netDetectLocalIp()),
       rankMode(0),
       worldRankLoaded(false) {}
 
@@ -218,14 +225,14 @@ void MenuUI::refreshRooms() {
     if (roomSelected >= static_cast<int>(roomEntries.size())) {
         roomSelected = 0;
     }
-    onlineMsg = UiMessage(msg, ok ? UiMessage::INFO : UiMessage::ERROR);
+    onlineMsg = UiMessage(msg, ok ? UiMessage::INFO : UiMessage::ERR);
 }
 
 void MenuUI::refreshWorldRank() {
     std::string msg;
     bool ok = online.fetchLeaderboard(worldRanks, worldMatches, msg);
     worldRankLoaded = ok;
-    rankMsg = UiMessage(msg, ok ? UiMessage::SUCCESS : UiMessage::ERROR);
+    rankMsg = UiMessage(msg, ok ? UiMessage::SUCCESS : UiMessage::ERR);
 }
 
 MenuRequest MenuUI::show() {
@@ -319,7 +326,7 @@ MenuRequest MenuUI::show() {
     auto doLocalLogin = [&] {
         std::string msg;
         bool ok = game.loginPlayer(loginSlot + 1, loginUser, loginPass, msg);
-        accountMsg = UiMessage(msg, ok ? UiMessage::SUCCESS : UiMessage::ERROR);
+        accountMsg = UiMessage(msg, ok ? UiMessage::SUCCESS : UiMessage::ERR);
         loginPass.clear();
         if (ok) {
             loginUser.clear();
@@ -334,7 +341,7 @@ MenuRequest MenuUI::show() {
     auto doLocalRegister = [&] {
         std::string msg;
         bool ok = game.registerAccount(regUser, regPass, regConfirm, regBind, msg);
-        accountMsg = UiMessage(msg, ok ? UiMessage::SUCCESS : UiMessage::ERROR);
+        accountMsg = UiMessage(msg, ok ? UiMessage::SUCCESS : UiMessage::ERR);
         regPass.clear();
         regConfirm.clear();
         if (ok) {
@@ -450,13 +457,13 @@ MenuRequest MenuUI::show() {
     auto doConnect = [&] {
         std::string msg;
         if (!online.setServer(serverIpInput, serverPortInput, msg)) {
-            onlineMsg = UiMessage(msg, UiMessage::ERROR);
+            onlineMsg = UiMessage(msg, UiMessage::ERR);
             return;
         }
         serverVerified = online.testConnection(msg);
         syncOnline();
         if (!serverVerified) {
-            onlineMsg = UiMessage(msg, UiMessage::ERROR);
+            onlineMsg = UiMessage(msg, UiMessage::ERR);
             return;
         }
         goToStep(online.loggedIn() ? 2 : 1);
@@ -487,7 +494,7 @@ MenuRequest MenuUI::show() {
         worldPass.clear();
         worldConfirm.clear();
         if (!ok) {
-            onlineMsg = UiMessage(msg, UiMessage::ERROR);
+            onlineMsg = UiMessage(msg, UiMessage::ERR);
             syncOnline();
             return;
         }
@@ -551,12 +558,12 @@ MenuRequest MenuUI::show() {
     // ---- ③ 對戰大廳 ----
     auto doJoin = [&] {
         if (rooms.empty()) {
-            onlineMsg = UiMessage("目前沒有可加入的房間，請先重新整理或自己開房。", UiMessage::ERROR);
+            onlineMsg = UiMessage("目前沒有可加入的房間，請先重新整理或自己開房。", UiMessage::ERR);
             return;
         }
         const RoomInfo& room = rooms[roomSelected];
         if (room.hostName == online.getUsername()) {
-            onlineMsg = UiMessage("這是你自己開的房間，請用另一個帳號加入。", UiMessage::ERROR);
+            onlineMsg = UiMessage("這是你自己開的房間，請用另一個帳號加入。", UiMessage::ERR);
             return;
         }
         request.roomId = room.roomId;
@@ -628,7 +635,122 @@ MenuRequest MenuUI::show() {
     });
 
     // =====================================================
-    // 分頁 4：排行榜
+    // 分頁 4：免 Server IP 直連對戰
+    // =====================================================
+    static const std::vector<std::string> kDirectModes = {
+        "當房主等待連入 (Host)", "輸入對方 IP 加入 (Join)"};
+
+    auto parsePort = [](const std::string& textVal, int& outPort) -> bool {
+        std::istringstream iss(textVal);
+        char extra = 0;
+        if (!(iss >> outPort) || (iss >> extra)) return false;
+        return outPort >= 1024 && outPort <= 65535;
+    };
+
+    auto startDirectHost = [&] {
+        if (!isPlainToken(directNickInput) || directNickInput.length() > 12) {
+            directMsg = UiMessage("暱稱請輸入 1~12 個不含空白的英數字元！", UiMessage::ERR);
+            return;
+        }
+        int portNum = 0;
+        if (!parsePort(directPortInput, portNum)) {
+            directMsg = UiMessage("Port 請輸入 1024 ~ 65535 之間的整數！", UiMessage::ERR);
+            return;
+        }
+        directMsg = UiMessage();
+        request.nickname = directNickInput;
+        request.directPort = portNum;
+        request.targetWins = directWinsIndex + 1;
+        exitWith(MenuRequest::DIRECT_HOST);
+    };
+
+    auto startDirectJoin = [&] {
+        if (!isPlainToken(directNickInput) || directNickInput.length() > 12) {
+            directMsg = UiMessage("暱稱請輸入 1~12 個不含空白的英數字元！", UiMessage::ERR);
+            return;
+        }
+        if (!isPlainToken(directIpInput)) {
+            directMsg = UiMessage("請輸入有效的對方 IP 位址（如 192.168.x.x）！", UiMessage::ERR);
+            return;
+        }
+        int portNum = 0;
+        if (!parsePort(directPortInput, portNum)) {
+            directMsg = UiMessage("Port 請輸入 1024 ~ 65535 之間的整數！", UiMessage::ERR);
+            return;
+        }
+        directMsg = UiMessage();
+        request.nickname = directNickInput;
+        request.directIp = directIpInput;
+        request.directPort = portNum;
+        exitWith(MenuRequest::DIRECT_JOIN);
+    };
+
+    auto directModeToggle = Switcher(&kDirectModes, &directMode, [&] { directMsg = UiMessage(); });
+
+    auto directHostPortIn = TextField(&directPortInput, "6000", false, startDirectHost);
+    auto directHostNickIn = TextField(&directNickInput, "Player1", false,
+                                      [&] { directHostPortIn->TakeFocus(); });
+    auto directWinsToggle = Switcher(&kWinsEntries, &directWinsIndex);
+    auto directHostBtn = ActionButton("▶ 建立直連等待", startDirectHost, kGo);
+    auto directHostForm = Container::Vertical({
+        directHostNickIn, directHostPortIn, directWinsToggle, directHostBtn
+    });
+
+    auto directJoinPortIn = TextField(&directPortInput, "6000", false, startDirectJoin);
+    auto directJoinIpIn = TextField(&directIpInput, "對方 IP", false,
+                                    [&] { directJoinPortIn->TakeFocus(); });
+    auto directJoinNickIn = TextField(&directNickInput, "Player2", false,
+                                      [&] { directJoinIpIn->TakeFocus(); });
+    auto directJoinBtn = ActionButton("▶ 連線開戰", startDirectJoin, kGo);
+    auto directJoinForm = Container::Vertical({
+        directJoinNickIn, directJoinIpIn, directJoinPortIn, directJoinBtn
+    });
+
+    auto directTabs = Container::Tab({directHostForm, directJoinForm}, &directMode);
+    auto directContainer = Container::Vertical({directModeToggle, directTabs});
+
+    auto directPage = Renderer(directContainer, [&] {
+        Element formBody;
+        if (directMode == 0) {
+            int wins = directWinsIndex + 1;
+            formBody = vbox({
+                FormRow("我的暱稱", directHostNickIn->Render(), "1~12 英數字元"),
+                FormRow("監聽 Port", directHostPortIn->Render(), "預設 6000（勿與運行中的 Server 同埠）"),
+                FormRow("對戰賽制", directWinsToggle->Render(), "BO" + intToString(wins * 2 - 1), 0),
+                text(""),
+                directHostBtn->Render(),
+            });
+        } else {
+            formBody = vbox({
+                FormRow("我的暱稱", directJoinNickIn->Render(), "1~12 英數字元"),
+                FormRow("房主 IP", directJoinIpIn->Render(), "同區網填對方區網 IP，同機測試填 127.0.0.1"),
+                FormRow("房主 Port", directJoinPortIn->Render(), "房主設定的監聽 Port（預設 6000）"),
+                text(""),
+                directJoinBtn->Render(),
+            });
+        }
+
+        return vbox({
+            SectionTitle(" 免 Server 雙機 IP 直連"),
+            text("不必開 server.exe！兩台電腦連同一個 Wi-Fi／手機熱點（或房主已設路由器轉發）即可直接對戰。") | dim,
+            text(""),
+            hbox({
+                text(" 本機區網 IP ") | bold | color(Color::Black) | bgcolor(kAccent),
+                text("  " + cachedLocalIp + "  ") | bold | color(kGo),
+                text("（當房主時請把這個 IP 報給對手）") | dim,
+            }),
+            text(""),
+            hbox({text("模式        "), directModeToggle->Render()}),
+            separator(),
+            formBody,
+            text(""),
+            MessageLine(directMsg),
+            filler(),
+        });
+    });
+
+    // =====================================================
+    // 分頁 5：排行榜
     // =====================================================
     static const std::vector<std::string> kRankModes = {"本機排行", "本機戰績", "世界排行"};
     auto rankToggle = Switcher(&kRankModes, &rankMode, [&] {
@@ -700,7 +822,7 @@ MenuRequest MenuUI::show() {
         std::vector<int> w = {14, 18, 22};
         return vbox({
             SectionTitle(" 遊戲規則"),
-            paragraph("1. 每次落下一組 2 顆相連氣泡，{R} 代表旋轉軸心。依正統規則只能加速落下，不能瞬間下砸。"),
+            paragraph("1. 每次落下一組 2 顆相連氣泡 (*)，大括號 {*} 代表旋轉軸心。依正統規則只能加速落下，不能瞬間下砸。"),
             paragraph("2. 上下左右相連 4 顆以上同色即消除；落下後再湊滿 4 顆會觸發「連鎖 (Chain)」。"),
             paragraph("3. 消除會轉換成干擾氣泡 [@] 送進對手預告區，對手放置且未消除時會砸落。"),
             paragraph("4. 相殺：干擾砸落前若自己先消除，可抵銷預告區干擾，多出的威力會反擊回去。"),
@@ -736,10 +858,10 @@ MenuRequest MenuUI::show() {
     // 外框：左側導覽列 + 右側分頁內容
     // =====================================================
     static const std::vector<std::string> kNavEntries = {
-        "本機對戰", "本機帳號", "線上對戰", "排行榜", "遊戲說明", "離開遊戲"};
+        "本機對戰", "本機帳號", "線上對戰", "IP 直連", "排行榜", "遊戲說明", "離開遊戲"};
 
     Component pages = Container::Tab(
-        {localPage, accountPage, onlinePage, rankPage, helpPage, quitPage}, &navSelected);
+        {localPage, accountPage, onlinePage, directPage, rankPage, helpPage, quitPage}, &navSelected);
 
     MenuOption navOpt = MenuOption::Vertical();
     navOpt.entries = &kNavEntries;

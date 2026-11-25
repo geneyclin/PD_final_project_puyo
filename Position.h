@@ -32,7 +32,7 @@ struct Position {
     }
 };
 
-// 取得氣泡在終端機上對應的彩色字元表示（固定 3 格半形寬度，確保對齊）
+// 取得氣泡在終端機上對應的彩色符號（固定 3 格半形寬度，去除英文字母避免眼花）
 inline std::string formatPuyoCell(int color, bool isDeathMark) {
     if (color == PUYO_EMPTY) {
         if (isDeathMark) {
@@ -41,21 +41,35 @@ inline std::string formatPuyoCell(int color, bool isDeathMark) {
         return " . ";
     }
     if (color == PUYO_RED) {
-        return "\033[91m(R)\033[0m"; // 亮紅色
+        return "\033[91m(*)\033[0m"; // 亮紅色
     }
     if (color == PUYO_GREEN) {
-        return "\033[92m(G)\033[0m"; // 亮綠色
+        return "\033[92m(*)\033[0m"; // 亮綠色
     }
     if (color == PUYO_BLUE) {
-        return "\033[96m(B)\033[0m"; // 亮青藍色（在深色終端機比深藍更清晰）
+        return "\033[96m(*)\033[0m"; // 亮青藍色
     }
     if (color == PUYO_YELLOW) {
-        return "\033[93m(Y)\033[0m"; // 亮黃色
+        return "\033[93m(*)\033[0m"; // 亮黃色
     }
     if (color == PUYO_GARBAGE) {
         return "\033[90m[@]\033[0m"; // 灰色干擾氣泡
     }
     return " ? ";
+}
+
+// 取得落下中「旋轉軸心氣泡」的表示（大括號 {*} 代表旋轉中心）
+inline std::string formatAxisPuyoCell(int color) {
+    if (color == PUYO_RED)    return "\033[91m{*}\033[0m";
+    if (color == PUYO_GREEN)  return "\033[92m{*}\033[0m";
+    if (color == PUYO_BLUE)   return "\033[96m{*}\033[0m";
+    if (color == PUYO_YELLOW) return "\033[93m{*}\033[0m";
+    return formatPuyoCell(color, false);
+}
+
+// 取得空中高速下砸中的懲罰干擾氣泡（亮白閃爍）
+inline std::string formatFallingGarbageCell() {
+    return "\033[97m[@]\033[0m";
 }
 
 #endif

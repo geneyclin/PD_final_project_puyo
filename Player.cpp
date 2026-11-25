@@ -359,11 +359,11 @@ int Player::getNext2Child() const {
 std::string Player::renderCell(int r, int c) const {
     if (remoteMirrorMode) {
         char code = remoteGrid[r][c];
-        if (code == 'a') return "\033[91m{R}\033[0m";
-        if (code == 'b') return "\033[92m{G}\033[0m";
-        if (code == 'c') return "\033[96m{B}\033[0m";
-        if (code == 'd') return "\033[93m{Y}\033[0m";
-        if (code == '6') return "\033[97m[@]\033[0m";
+        if (code == 'a') return formatAxisPuyoCell(PUYO_RED);
+        if (code == 'b') return formatAxisPuyoCell(PUYO_GREEN);
+        if (code == 'c') return formatAxisPuyoCell(PUYO_BLUE);
+        if (code == 'd') return formatAxisPuyoCell(PUYO_YELLOW);
+        if (code == '6') return formatFallingGarbageCell();
         int color = (code >= '0' && code <= '5') ? (code - '0') : PUYO_EMPTY;
         return formatPuyoCell(color, r == DEATH_ROW && c == DEATH_COL);
     }
@@ -372,11 +372,7 @@ std::string Player::renderCell(int r, int c) const {
 
     if (state == PLAYER_STATE_FALLING) {
         if (target == currentPair.getAxisPos()) {
-            int color = currentPair.getAxisColor();
-            if (color == PUYO_RED)    return "\033[91m{R}\033[0m";
-            if (color == PUYO_GREEN)  return "\033[92m{G}\033[0m";
-            if (color == PUYO_BLUE)   return "\033[96m{B}\033[0m";
-            if (color == PUYO_YELLOW) return "\033[93m{Y}\033[0m";
+            return formatAxisPuyoCell(currentPair.getAxisColor());
         }
         if (target == currentPair.getChildPos()) {
             return formatPuyoCell(currentPair.getChildColor(), false);
@@ -394,7 +390,7 @@ std::string Player::renderCell(int r, int c) const {
             }
         }
         if (stillAirborne) {
-            return "\033[97m[@]\033[0m";
+            return formatFallingGarbageCell();
         }
     }
 
