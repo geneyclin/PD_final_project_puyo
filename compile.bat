@@ -1,10 +1,10 @@
 @echo off
-echo [1/2] Compiling Puyo Puyo Client (puyo.exe)...
-g++ -std=c++11 -Wall -Wextra -static-libgcc -static-libstdc++ main.cpp Platform.cpp Network.cpp Character.cpp Player.cpp Enemy.cpp Account.cpp Board.cpp PuyoPair.cpp OnlineClient.cpp Game.cpp -lws2_32 -o puyo.exe
+echo [1/2] Configuring (first run downloads FTXUI)...
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
 if %ERRORLEVEL% NEQ 0 goto :fail
 
-echo [2/2] Compiling World Server (server.exe)...
-g++ -std=c++11 -Wall -Wextra -static-libgcc -static-libstdc++ server.cpp Platform.cpp Network.cpp Account.cpp -lws2_32 -o server.exe
+echo [2/2] Building puyo.exe and server.exe...
+cmake --build build -j
 if %ERRORLEVEL% NEQ 0 goto :fail
 
 echo Build succeeded! Generated puyo.exe and server.exe

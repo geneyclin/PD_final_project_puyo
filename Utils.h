@@ -11,6 +11,18 @@ inline std::string intToString(int value) {
     return oss.str();
 }
 
+// 檢查字串是否只包含可見的 ASCII 字元（不含空白與中文）
+// 帳號與密碼會以空白分隔寫入檔案／網路封包，因此必須符合此規則
+inline bool isPlainToken(const std::string& text) {
+    for (std::string::size_type i = 0; i < text.length(); i++) {
+        unsigned char ch = static_cast<unsigned char>(text[i]);
+        if (ch < 33 || ch > 126) {
+            return false;
+        }
+    }
+    return !text.empty();
+}
+
 // ==========================================
 // 函數樣板 (Template) - 課程指定 C++ 技能之一
 // ==========================================

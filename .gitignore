@@ -10,3 +10,6 @@ accounts.txt
 records.txt
 world_accounts.txt
 world_records.txt
+
+# CMake build directory
+build/

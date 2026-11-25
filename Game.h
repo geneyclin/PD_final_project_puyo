@@ -55,9 +55,6 @@ private:
     void moveCursorHome() const;
     void setCursorVisible(bool visible) const;
 
-    // 密碼星號遮罩輸入輔助函式
-    std::string readMaskedPassword() const;
-
     // 尋找帳號索引（找不到則回傳 -1）
     int findAccountIndex(const std::string& username) const;
 
@@ -76,15 +73,6 @@ private:
     // 進行一場完整的搶勝制雙人對戰
     void startVersusMatch();
 
-    // 選單子功能
-    void accountMenu();
-    void registerAccount();
-    void loginPlayer(int playerNumber);
-    void logoutMenu();
-    void configureMatchSettings();
-    void showInstructions() const;
-    void showLeaderboardAndRecords() const;
-
     // 檔案讀寫 (File I/O) 與例外處理 (Exception Handling)
     void loadAccounts();
     void saveAccounts() const;
@@ -94,8 +82,31 @@ private:
 public:
     Game();
 
-    // 啟動遊戲主選單迴圈
+    // 啟動遊戲主選單迴圈（選單使用 FTXUI，對戰畫面維持原本 ASCII 風格）
     void run();
+
+    // =====================================================
+    // 以下為提供給 FTXUI 選單介面 (MenuUI) 呼叫的非互動式操作
+    // 成功回傳 true；message 內放入要顯示給玩家的結果訊息
+    // =====================================================
+    bool registerAccount(const std::string& username, const std::string& password,
+                         const std::string& confirm, int bindSlot, std::string& message);
+    bool loginPlayer(int playerNumber, const std::string& username,
+                     const std::string& password, std::string& message);
+    void logoutPlayer(int playerNumber);
+
+    bool isPlayerLoggedIn(int playerNumber) const;
+    std::string getPlayerName(int playerNumber) const;
+    const Account* getLoggedInAccount(int playerNumber) const;
+
+    int getTargetWins() const;
+    void setTargetWins(int wins);
+
+    // 依勝場／最高連鎖／最高分排序後的本機帳號列表
+    std::vector<Account> getSortedAccounts() const;
+    const std::vector<MatchRecord>& getRecords() const;
+
+    OnlineClient& getOnlineClient();
 };
 
 #endif
